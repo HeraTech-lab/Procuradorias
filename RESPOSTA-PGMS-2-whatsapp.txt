@@ -1,0 +1,56 @@
+Bom dia! Seguem os retornos ponto a ponto 👇
+
+*1. JSON do Agente 1 com as informações da planilha*
+O JSON já traz exatamente os mesmos campos da planilha — os dois saem da mesma leitura do PDF. O que estava acontecendo é que *o download do JSON estava quebrado* e devolvia erro, então ele nunca chegou até vocês. Já corrigido.
+Ele traz por processo: nº do processo, se é execução fiscal, classe/assunto do PJe, status e datas de citação, resultado da penhora, sinais de extinção/parcelamento/art. 40 da LEF, CPF/CNPJ, executado, exequente, tipo de tributo, exercício, nº da CDA, data de inscrição, valor original e atualizado, vara e os dados de OCR. Campo não encontrado vem como null, nunca some da estrutura.
+
+*2. O que o Agente 2 faz*
+Em uma frase: ele organiza a fila de trabalho do procurador.
+Não lê PDF e *não usa IA* — trabalha sobre o que o Agente 1 extraiu, com regras fixas (o mesmo processo dá sempre o mesmo resultado). Para cada processo entrega: prioridade (ALTA/MEDIA/BAIXA), ação recomendada, justificativa, alerta de prescrição (art. 174 do CTN) e observações.
+Como a prioridade é definida:
+• ALTA — dívida ≥ R$ 5.000, ou risco de prescrição, ou 5+ anos sem movimentação
+• MEDIA — entre R$ 1.000 e R$ 5.000
+• BAIXA — abaixo de R$ 1.000
+Importante: é prioridade *operacional*, ou seja, a ordem em que o procurador analisa. Não é critério de ajuizamento — BAIXA nunca significa "não cobrar".
+E esses valores (5 mil / 1 mil) são uma definição provisória nossa, feita só para ordenar o trabalho. *Precisamos que a PGMS defina os valores oficiais* — a troca é de configuração, não exige nova versão do sistema.
+O resultado sai em JSON por lote e num Excel acumulado, já ordenado por prioridade e valor.
+
+*3. Docker e implantação na PGMS*
+*Esse item já está entregue* — o pacote foi enviado aqui pelo WhatsApp: a imagem Docker, o Guia de Instalação e o Manual de uso. Não há pendência nossa, a solução já pode ser instalada e testada no ambiente de vocês.
+A imagem é carregada com docker load, sem precisar que a PGMS construa nada nem tenha acesso ao repositório. Se a política de vocês exigir o código-fonte para build local, é só pedir que enviamos.
+Requisitos do ambiente: 2 GB de memória no container (mínimo), porta 3000 (configurável) e 4 volumes persistentes. O sistema *não faz nenhuma chamada para fora* — não usa serviço de IA de terceiros e não envia dado algum para a internet.
+Um passo é obrigatório e está no guia: aumentar o limite de tamanho de requisição no proxy de entrada (Traefik/Nginx). Foi ele a causa da falha com os arquivos grandes — recusava o PDF antes de a requisição chegar ao sistema.
+Se ajudar, acompanhamos a primeira subida junto com a equipe de vocês — costuma resolver em uma sessão o que por mensagem levaria uma semana. E se algum dos arquivos não tiver chegado completo (o WhatsApp às vezes falha com arquivo grande), é só avisar que reenviamos por outro canal.
+
+*4. APTO / NÃO APTO*
+Já removido do processamento. O Agente 1 hoje só extrai, não emite juízo de viabilidade, e todos os processos seguem para o Agente 2.
+Uma ressalva para não haver surpresa: ainda restam menções ao rótulo na documentação da API e na tela de consulta por processo — texto antigo, sem nenhum efeito sobre o resultado. Estamos limpando.
+
+*5. Informações em espanhol*
+As colunas do Excel do Agente 1 já estavam em português, e o JSON sai 100% em português. Havia espanhol em 3 pontos que chegavam a vocês, e todos foram traduzidos: o log do Agente 2 (que aparece ao vivo no painel), quatro chaves do JSON e um marcador que aparecia no Excel quando o nº do processo não era localizado. Se aparecer mais algum termo, é só apontar que corrigimos.
+
+*6. Última movimentação — precisamos de uma definição de vocês*
+Podemos retirar, sim, e concordamos que o dado do MNI é mais confiável que o extraído do PDF. Só tem um detalhe: essa data alimenta uma regra da priorização (5+ anos sem movimentação → ALTA). Ela *não* afeta o alerta de prescrição — esse é calculado pelo exercício fiscal + status da citação e continua funcionando de qualquer forma.
+São duas opções:
+(a) Remover — a regra dos 5 anos deixa de existir e a priorização passa a ser por valor + prescrição. Mais simples e mais rápido.
+(b) O SIAP enviar a data do MNI junto com o processo — a regra continua valendo, com dado mais confiável. *É a que recomendamos.*
+Se for a (b), precisamos saber só duas coisas: em que formato a data viria e a partir de quando. Nos digam qual das duas e executamos.
+
+*7. Processamento em lotes pequenos / 1 processo por vez pelo SIAP*
+Esse cenário já funciona hoje, sem alteração de arquitetura: o lote aceita de 1 a N PDFs e não há quantidade mínima. Um lote de um processo só é uso normal. Hoje o fluxo tem duas etapas: o SIAP envia o PDF, recebe na hora o identificador, e depois busca o resultado.
+*Se a expectativa é que a própria resposta do envio já traga o resultado*, sem essa segunda consulta, dá para fazer: criamos um endpoint dedicado ao envio de um processo só, que devolve a priorização na mesma chamada. Não é complexo, mas leva um pouco mais de tempo que os outros ajustes, porque exige tratar o caso do processo muito grande — nele o OCR pode ultrapassar o tempo que uma requisição consegue ficar aberta, e a chamada precisa cair automaticamente no modelo atual, sem quebrar a integração do lado do SIAP. É só confirmarem que essa é a expectativa que encaixamos no cronograma.
+A fila é serial, um lote por vez na ordem de chegada, então vários usuários acionando ao mesmo tempo entram na fila e são atendidos em sequência, sem risco de conflito.
+Sobre o tempo: o custo é o OCR das páginas digitalizadas. Para dimensionar, o maior processo que recebemos de vocês (105 MB, 415 páginas) foi concluído em 61 segundos. Um processo comum, de poucas dezenas de páginas, sai em segundos.
+Outros dois ajustes que recomendamos para esse modelo de uso:
+• gerar o Excel acumulado sob demanda — hoje ele é refeito a cada lote, o que é irrelevante num lote grande, mas vira trabalho repetido em chamadas de 1 processo;
+• a consulta por número de processo, que hoje devolve texto formatado, passar a devolver JSON para o SIAP consumir.
+Nenhum deles impede começarem os testes — dá para fazer com o sistema já instalado aí.
+
+*Em andamento do nosso lado*
+Independente dos pontos acima, já estamos trabalhando em melhorias de desempenho. A principal é um banco de extrações de OCR: as páginas já reconhecidas ficam armazenadas, então um arquivo reenviado — ou um processo que volte para nova análise — não paga de novo o custo do reconhecimento. É justamente o que mais pesa no tempo de resposta, e o ganho aparece direto no cenário de acionamento unitário pelo SIAP do item 7.
+
+*Sobre o relatório de medição e a nota fiscal*
+Dos sete pontos, cinco estão concluídos (1, 2, 3, 4 e 5) — incluindo a entrega do pacote Docker, do guia e do manual — e dois dependem apenas de uma definição de vocês: o item 6 (remover a data ou recebê-la do MNI) e os valores de corte da priorização citados no item 2. Os dois são ajustes pequenos, de configuração, e não bloqueiam a instalação nem os testes.
+Como a solução já está nas mãos de vocês para instalação e testes, entendemos a Etapa 1 como cumprida. Assim que confirmarem essas duas definições, seguimos com o relatório de medição e a nota fiscal correspondente.
+
+Qualquer dúvida, ficamos à disposição!

@@ -9,3 +9,7 @@ processos pra analiser/*.pdf
 JSON/
 resultados/
 dados/
+
+# Imagem Docker exportada — 169 MB, nunca no git
+*.tar.gz
+*.tar
