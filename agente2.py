@@ -78,7 +78,7 @@ INTERVALO_WATCH   = 10                          # segundos entre chequeos del wa
 LIMIAR_PRIORIDADE_ALTA  = float(os.environ.get("LIMIAR_PRIORIDADE_ALTA",  "5000"))
 LIMIAR_PRIORIDADE_MEDIA = float(os.environ.get("LIMIAR_PRIORIDADE_MEDIA", "1000"))
 
-VERSION_AGENTE2 = "0.3"
+VERSION_AGENTE2 = "0.3.1"   # 0.3.1: snapshot_a1 traz status_pedido_penhora (Agente 1 v8.3.0)
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -291,6 +291,10 @@ def analisar_processo(processo: dict) -> dict:
         "tipo_processo"      : tipo or None,
         "status_citacao"     : processo.get("status_citacao"),
         "resultado_penhora"  : processo.get("resultado_penhora"),
+        # [Agente 1 v8.3.0] aditivo — pedido de penhora como campo próprio.
+        # sinais_processuais já traz 'parcelamento_rompido' (dict inteiro).
+        # Ausente em JSON anterior à v8.3.0 -> None.
+        "status_pedido_penhora": processo.get("status_pedido_penhora"),
         "sinais_processuais" : processo.get("sinais_processuais", {}),
         "ultima_movimentacao": processo.get("ultima_movimentacao"),
         "dias_desde_ultima_movimentacao": processo.get("dias_desde_ultima_movimentacao"),

@@ -379,6 +379,10 @@ def _txt_paginas(bloco, parenteses=True):
         ocr = pgs[:1] if b.get("via_ocr") else []
     if ocr:
         txt += " (OCR)" if len(ocr) == len(pgs) else f" (OCR: {_fmt_paginas(ocr)})"
+    # [Agente 1 v8.3.0] tipo do documento probatório (AR, SISBAJUD, RENAJUD),
+    # quando a página é a do documento e não a de uma menção.
+    if b.get("documento"):
+        txt += f" — {b['documento']}"
     return txt
 
 
@@ -420,6 +424,9 @@ def _mostrar_agente1(proc: dict):
         print(_linha("Sinal parcelamento", sinais.get("parcelamento")))
     if sinais.get("suspensao_art40_lef"):
         print(_linha("Sinal art.40 LEF", sinais.get("suspensao_art40_lef")))
+    # [Agente 1 v8.3.0] parcelamento que existiu e foi rompido/descumprido.
+    if sinais.get("parcelamento_rompido"):
+        print(_linha("Parcelamento rompido", sinais.get("parcelamento_rompido")))
     print(_linha("Status citação",  proc.get("status_citacao")))
     _evid = proc.get("evidencias") or {}
     _bc = _evid.get("citacao") or {}
@@ -429,6 +436,13 @@ def _mostrar_agente1(proc: dict):
     _bp = _evid.get("penhora") or {}
     if _txt_paginas(_bp):
         print(_linha("  ↳ penhora na", _txt_paginas(_bp)))
+    # [Agente 1 v8.3.0] pedido de penhora — campo próprio (a PGMS avalia pedido
+    # e penhora separadamente). JSON anterior à v8.3.0 não traz: não imprime.
+    if proc.get("status_pedido_penhora"):
+        print(_linha("Pedido de penhora", proc.get("status_pedido_penhora")))
+        _bpp = _evid.get("pedido_penhora") or {}
+        if _txt_paginas(_bpp):
+            print(_linha("  ↳ pedido na", _txt_paginas(_bpp)))
     # [v8.1.0] Alvará (pedido / levantamento) — só imprime se houver algo a
     # mostrar (igual aos sinais processuais: é raro, não vale poluir toda
     # consulta com "Pedido de alvará: —" quando não se aplica).

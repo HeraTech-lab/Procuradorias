@@ -1098,6 +1098,14 @@ class TriagemAgente1(BaseModel):
     motivo_agente1     : str | None = None
     status_citacao     : str | None = None
     resultado_penhora  : str | None = None
+    status_pedido_penhora: str | None = Field(
+        None,
+        description="Pedido de penhora, separado do resultado (Agente 1 v8.3.0): "
+                    "'PEDIDO DE PENHORA LOCALIZADO', 'PEDIDO NÃO LOCALIZADO — HÁ "
+                    "ORDEM/TENTATIVA DE PENHORA' ou 'Pedido de penhora não encontrado'. "
+                    "Nulo em processos extraídos antes da v8.3.0.",
+        examples=["PEDIDO DE PENHORA LOCALIZADO"],
+    )
     ultima_movimentacao: str | None = Field(None, examples=["2019-03-14"])
     confianca_ocr_media: float | None = Field(
         None,
@@ -1742,10 +1750,18 @@ def _lote_do_consumidor(lote_id: str, consumidor: str) -> dict:
 _CHAVES_POR_ETAPA = {
     "citacao"     : ["status_citacao", "data_ordem_citacao",
                       "data_tentativa_citacao", "data_citacao_efetiva"],
-    "penhora"     : ["resultado_penhora"],
+    # [Agente 1 v8.3.0] status_pedido_penhora é preenchido pela etapa 'penhora'
+    # (mesma etapa em _CAMPOS_POR_ETAPA do agente1.py).
+    "penhora"     : ["resultado_penhora", "status_pedido_penhora"],
     "movimentacao": ["ultima_movimentacao", "dias_desde_ultima_movimentacao"],
     "sinais"      : ["sinais_processuais"],
     "alvara"      : ["status_alvara"],
+}
+
+# Blocos de 'evidencias' preenchidos por cada etapa. Por padrão o bloco tem o
+# nome da etapa; a penhora preenche também o do pedido (Agente 1 v8.3.0).
+_EVIDENCIAS_POR_ETAPA = {
+    "penhora": ["penhora", "pedido_penhora"],
 }
 
 # Sempre presentes, pedidas ou não: identificam o processo e dizem se a
@@ -1801,7 +1817,8 @@ def _recorte_etapas_relatorio(agente1: dict | None, campos: str | None) -> dict 
         for chave in chaves:
             agente1.pop(chave, None)
         if evidencias is not None:
-            evidencias.pop(etapa, None)
+            for bloco in _EVIDENCIAS_POR_ETAPA.get(etapa, [etapa]):
+                evidencias.pop(bloco, None)
     return agente1
 
 
@@ -2830,6 +2847,8 @@ function renderizarProcesso(d) {
     let txt = `${pgs.length > 1 ? 'págs.' : 'pág.'} ${fmtPaginas(pgs)}`;
     const ocr = b.paginas_via_ocr || (b.via_ocr ? pgs.slice(0, 1) : []);
     if (ocr.length) txt += ocr.length === pgs.length ? ' (OCR)' : ` (OCR: ${fmtPaginas(ocr)})`;
+    // [Agente 1 v8.3.0] tipo do documento probatório (AR, SISBAJUD, RENAJUD)
+    if (b.documento) txt += ` — ${b.documento}`;
     return txt;
   };
   const comPagina = (valor, campo) => {
@@ -2863,6 +2882,10 @@ function renderizarProcesso(d) {
     html += linha('　↳ citação na', paginaDe(evid.citacao));
     html += linha('Resultado penhora', ag1.resultado_penhora);
     html += linha('　↳ penhora na', paginaDe(evid.penhora));
+    // [Agente 1 v8.3.0] pedido de penhora, separado do resultado. JSON anterior
+    // não traz o campo: linha() esconde.
+    html += linha('Pedido de penhora', ag1.status_pedido_penhora);
+    html += linha('　↳ pedido na', paginaDe(evid.pedido_penhora));
     // [v8.1.0] Alvará (pedido/levantamento) — raro, por isso linha() já esconde
     // sozinha quando não há nada (mesmo critério dos sinais processuais).
     const alvara = ag1.status_alvara || {};
@@ -2872,6 +2895,13 @@ function renderizarProcesso(d) {
     html += linha('Levantamento alvará', alvara.levantamento);
     html += linha('　↳ levantamento na', paginaDe(evidAlvara.levantamento));
     html += linha('Última movimentação', ag1.ultima_movimentacao);
+    // [Agente 1 v8.3.0] Sinais processuais — explicam a ação recomendada do
+    // Agente 2 (ex.: parcelamento rompido deixa de suspender a cobrança).
+    const sinais = ag1.sinais_processuais || {};
+    html += linha('Sinal de extinção', sinais.extincao);
+    html += linha('Parcelamento', sinais.parcelamento);
+    html += linha('Parcelamento rompido', sinais.parcelamento_rompido);
+    html += linha('Suspensão art. 40 LEF', sinais.suspensao_art40_lef);
     html += '</div>';
   }
 

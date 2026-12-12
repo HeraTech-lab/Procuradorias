@@ -1,6 +1,6 @@
 # ===========================================================================
 # AGENTE 1 — Extração determinística de execuções fiscais (PGMS / HERA)
-# Versão 8.2.5
+# Versão 8.3.0
 #
 # MUDANÇAS EM RELAÇÃO A promptV7_1.py:
 #   1. [feedback 4] Removida a camada de juízo APTO / NÃO APTO. O Agente 1
@@ -238,6 +238,46 @@
 #  21. [FIX] ultima_movimentacao ignorava a data do fecho padrão do PJe
 #      ("SALVADOR - REGIÃO METROPOLITANA/BA, <data>") quando o título do ato
 #      ficava longe da data. Keyword "regiao metropolitana/ba," adicionada.
+#
+# MUDANÇAS EM RELAÇÃO A v8.2.5 (Versão 8.3.0) — feedback PGMS 10/12/2026
+# ("Análise Hera - Evidências - 10/12/26" + planilha "Casos de Testes - Hera 1"):
+#
+#  22. [FIX] Páginas de evidência apontavam o despacho/petição que MENCIONA o
+#      ato, não o documento que o prova (6 de 10 processos). Agora
+#      evidencias.citacao/penhora.paginas = páginas do DOCUMENTO PROBATÓRIO:
+#      AR (imagem do formulário dos Correios, inclusive via OCR, ou Certidão de
+#      AR Digital coerente com o status) e SISBAJUD/BACENJUD (recibo/relatório
+#      + páginas de "Respostas" + decisão sobre o resultado logo em seguida) ou
+#      comprovante RENAJUD. Novos campos ADITIVOS no bloco: "documento"
+#      ("AR"|"SISBAJUD"|"RENAJUD"|None) e "paginas_mencao" (as páginas que a
+#      versão anterior devolvia). Sem documento localizado, volta ao critério
+#      antigo. Resultado nos 10 PDFs: 8/8 páginas indicadas pela PGMS (era 0/8).
+#  23. [FIX] SISBAJUD "restou INFRUTÍFERA" (certidão automática, com acentos
+#      corrompidos "INFRUT?FERA") não era reconhecido -> "resultado
+#      desconhecido" (8110878-03.2021.8.05.0001). Agora -> negativa.
+#  24. [NOVO, ADITIVO] status_pedido_penhora + evidencias.pedido_penhora: a PGMS
+#      avalia pedido e penhora separadamente; o pedido escrito na petição da
+#      pág. 1 de 8090758-07.2019.8.05.0001 não era visto. resultado_penhora
+#      não mudou.
+#  25. [FIX] valor_original/valor_atualizado: CDAs deduplicadas por número
+#      COMPLETO (não mais prefixo+exercício). ISS mensal: 9 CDAs viravam 2
+#      (0784947-98.2018.8.05.0001: R$ 11.906,51 -> R$ 52.387,51, igual à petição
+#      inicial). Nenhum outro dos 11 PDFs mudou.
+#  26. [FIX] Parcelamento: (a) suspensão genérica ("suspensão do processo")
+#      sem termo de parcelamento por perto não conta mais — falsos positivos em
+#      8014030-85.2020.8.05.0001 (Tema 1.184 citado) e 8110878-03.2021.8.05.0001
+#      (recuperação judicial); (b) parcelamento ROMPIDO como situação mais
+#      recente (extrato "Situação do Parcelamento: Rompido" ou petição "em que
+#      pese o PPI ... a que aderiu") -> None, a mesma semântica que o ramo
+#      KEYWORDS_PAD_ROMPIDO já tinha; antes o extrato antigo "Homologado" era
+#      testado primeiro e vencia sempre. Novo campo ADITIVO
+#      sinais_processuais.parcelamento_rompido (fato para o procurador).
+#      EFEITO NO AGENTE 2: nesses 6 processos a ação deixa de ser "suspender
+#      cobrança" — ver resumo da entrega. Regra ATIVADA por decisão do
+#      usuário em 12/12/2026, sem aguardar a PGMS.
+#  27. [FIX] exercicio: o cabeçalho "Tributo/Exercício" seguido do número do
+#      processo virava exercício "8110"/"0784" (4 de 11 PDFs). Ano agora exige
+#      19xx/20xx sem dígito colado. Afeta o alerta de prescrição do Agente 2.
 # ===========================================================================
 
 import json
@@ -989,6 +1029,26 @@ def extract_citacion(text):
 
 
 # 5. Extraer resultado de la penhora
+
+# [v8.3.0] Resultado do SISBAJUD na "Certidão Automática" do TJBA e na decisão
+# que a comenta: "A tentativa de bloqueio eletrônico de valores ... restou
+# INFRUTÍFERA/FRUTÍFERA". Na certidão automática o pdfplumber devolve os
+# caracteres acentuados como "?" ("INFRUT?FERA", "eletr?nico", "N?o h? saldo"),
+# por isso o padrão aceita qualquer caractere no lugar da vogal acentuada.
+# "\b" antes de "frut" impede que "infrutífera" case como "frutífera".
+_PAT_SISBAJUD_FRUTIFERO = re.compile(
+    r"bloqueio eletr.nico de valores.{0,250}?restou\s+frut.fera"
+    r"|resultado positivo d[oa] (?:sisbajud|bacenjud)"
+    r"|resultou integralmente exitosa",          # decisão padrão (já era CONFIRMADO desde a v8.1.2)
+    re.DOTALL,
+)
+_PAT_SISBAJUD_INFRUTIFERO = re.compile(
+    r"bloqueio eletr.nico de valores.{0,250}?restou\s+infrut.fera"
+    r"|resultado negativo d[oa] (?:sisbajud|bacenjud)",
+    re.DOTALL,
+)
+
+
 def extract_penhora(text):
     KEYWORDS_BACENJUD_POSITIVO = [
         "bloqueio bacenjud", "penhora bacenjud",
@@ -1185,10 +1245,14 @@ def extract_penhora(text):
     # NEGATIVO, do mesmo jeito que o ramo SOLICITADO logo abaixo já fazia (cuja
     # checagem interna de NEGATIVO/CONFIRMADO virou redundante e foi removida).
     if any(normalizar(k) in text_norm for k in KEYWORDS_BACENJUD_POSITIVO) or \
-       any(normalizar(k) in text_norm for k in KEYWORDS_BACENJUD_CONFIRMADO):
+       any(normalizar(k) in text_norm for k in KEYWORDS_BACENJUD_CONFIRMADO) or \
+       _PAT_SISBAJUD_FRUTIFERO.search(text_norm):
         return "penhora bacenjud/sisbajud"
 
-    if any(normalizar(k) in text_norm for k in KEYWORDS_BACENJUD_NEGATIVO):
+    # [v8.3.0] + certidão automática / decisão "restou INFRUTÍFERA" (processo
+    # 8110878-03.2021.8.05.0001 saía "resultado desconhecido").
+    if any(normalizar(k) in text_norm for k in KEYWORDS_BACENJUD_NEGATIVO) or \
+       _PAT_SISBAJUD_INFRUTIFERO.search(text_norm):
         return "tentativa de penhora bacenjud (negativa)"
 
     if any(normalizar(k) in text_norm for k in KEYWORDS_BACENJUD_SOLICITADO):
@@ -1206,6 +1270,48 @@ def extract_penhora(text):
         return "penhora não realizada"
 
     return "Penhora não encontrado"
+
+
+# --- [v8.3.0] Pedido de penhora (campo aditivo) ----------------------------
+# A PGMS avalia "pedido de penhora" e "penhora" como campos SEPARADOS. Antes o
+# pedido só era inferido do resultado_penhora; no processo
+# 8090758-07.2019.8.05.0001 o pedido estava na petição da pág. 1 ("convém
+# REQUERER A PENHORA ON LINE através do CPF...") e saía "Penhora não
+# encontrado". Verbo de requerimento seguido, na MESMA frase, do objeto da
+# constrição. Não casa a fórmula da petição inicial ("...pagar o débito, sob
+# pena de penhora") nem a citação por edital ("...ou nomear bens à penhora"),
+# nem "juiz solicitante do bloqueio" do recibo SISBAJUD (não é verbo de pedido).
+_PAT_PEDIDO_PENHORA = re.compile(
+    r"\b(?:requer|requerer|requeiro|requer-se|requereu|requerendo|pugna|pugnando|pugnar"
+    r"|reiterar o requerimento)\b"
+    r"(?:(?!sob pena|nomear|\.\s)[\s\S]){0,90}?"
+    r"\b(?:penhora|arresto|bloqueio|constricao|rastreamento de ativos)"
+)
+PEDIDO_PENHORA_LOCALIZADO = "PEDIDO DE PENHORA LOCALIZADO"
+PEDIDO_PENHORA_IMPLICITO = "PEDIDO NÃO LOCALIZADO — HÁ ORDEM/TENTATIVA DE PENHORA"
+PEDIDO_PENHORA_NAO_ENCONTRADO = "Pedido de penhora não encontrado"
+
+
+def extract_pedido_penhora_explicito(text):
+    """Só o pedido escrito (petição/decisão que o relata). Usado por página na evidência."""
+    tn = re.sub(r"\s+", " ", normalizar(text))
+    return PEDIDO_PENHORA_LOCALIZADO if _PAT_PEDIDO_PENHORA.search(tn) else None
+
+
+def extract_pedido_penhora(text, resultado_penhora=None):
+    """
+    [v8.3.0] Situação do PEDIDO de penhora:
+      - PEDIDO_PENHORA_LOCALIZADO: há pedido escrito nos autos;
+      - PEDIDO_PENHORA_IMPLICITO: não achamos o pedido, mas há ordem ou
+        tentativa de constrição (resultado_penhora diferente de "não
+        encontrado") — o pedido existiu ou a constrição foi de ofício;
+      - PEDIDO_PENHORA_NAO_ENCONTRADO: nenhum dos dois.
+    """
+    if extract_pedido_penhora_explicito(text):
+        return PEDIDO_PENHORA_LOCALIZADO
+    if resultado_penhora and resultado_penhora != "Penhora não encontrado":
+        return PEDIDO_PENHORA_IMPLICITO
+    return PEDIDO_PENHORA_NAO_ENCONTRADO
 
 
 # --- Detección de parcelamento / suspensión ---
@@ -1842,8 +1948,17 @@ def _coletar_cdas(tn):
             # [SUPOSIÇÃO — CONFIRMAR COM A PGMS] que o prefixo de 2 dígitos
             # identifica o tributo/natureza do débito (60=IPTU, 61=TRSD nos 6
             # CDAs deste PDF); só isso o torna parte da chave.
-            "chave"         : (f"{prefixo}.{exercicio}" if (prefixo and exercicio)
-                               else (exercicio or f"_bloco{i}")),
+            # [FIX valores v8.3.0 — feedback PGMS 10/12/2026, processo
+            # 0784947-98.2018.8.05.0001] Com chave prefixo+exercício, as 9 CDAs
+            # de ISS (uma por MÊS de competência: 3 de 2016 e 6 de 2017, todas
+            # com prefixo 63) viravam 2, e o valor atualizado saía R$ 11.906,51
+            # em vez de R$ 52.387,51 (o total da própria petição inicial). A
+            # chave agora é o NÚMERO COMPLETO da certidão: a reemissão da mesma
+            # CDA (mesmo número) continua deduplicada; CDAs distintas somam.
+            # Sem número no bloco, mantém o critério anterior.
+            "chave"         : (numero if numero
+                               else (f"{prefixo}.{exercicio}" if (prefixo and exercicio)
+                                     else (exercicio or f"_bloco{i}"))),
             "exercicio"     : exercicio,
             "numero"        : numero,
             "data_inscricao": _parse_data(m_dt.group(1)) if m_dt else None,
@@ -2125,20 +2240,26 @@ def _extrair_vara(text):
 
 def _extrair_exercicio(text):
     """Extrae el año o período fiscal del tributo (prioriza tabla de la CDA)."""
+    # [FIX v8.3.0] Todo ano aqui é (?:19|20)\d{2}(?!\d): antes era \d{4}, e o
+    # cabeçalho de tabela "Tributo/Exercício" seguido do NÚMERO DO PROCESSO
+    # ("811087803.2021...") virava exercício "8110" (4 de 11 PDFs de teste:
+    # 0784947, 0855250, 8086163, 8110878). O Agente 2 usa este campo no alerta
+    # de prescrição (CTN art. 174): "0784" disparava alerta falso e "8110"
+    # apagava o alerta. Com o ano validado, cai na fonte seguinte (petição).
     text_norm = normalizar(text)
 
     m_cda = re.search(
-        r"(?:esp[eé]cie|tributo)[^\n]{0,80}exerc[ií]cio\s*[:\s]*(\d{4}(?:[/]\d{4})?)",
+        r"(?:esp[eé]cie|tributo)[^\n]{0,80}exerc[ií]cio\s*[:\s]*((?:19|20)\d{2}(?!\d)(?:[/](?:19|20)\d{2}(?!\d))?)",
         text_norm
     )
     if not m_cda:
         m_cda = re.search(
-            r"exerc[ií]cio\s*[:\s]*(\d{4}(?:[/]\d{4})?)\s+(?:meses|cotas|valor)",
+            r"exerc[ií]cio\s*[:\s]*((?:19|20)\d{2}(?!\d)(?:[/](?:19|20)\d{2}(?!\d))?)\s+(?:meses|cotas|valor)",
             text_norm
         )
     if not m_cda:
         m_b = re.search(
-            r"exerc[ií]cio\s+meses[^\n]*\n\s*(\d{4}(?:[/]\d{4})?)",
+            r"exerc[ií]cio\s+meses[^\n]*\n\s*((?:19|20)\d{2}(?!\d)(?:[/](?:19|20)\d{2}(?!\d))?)",
             text_norm
         )
         if m_b:
@@ -2150,7 +2271,7 @@ def _extrair_exercicio(text):
             return m_b.group(1).strip()
     if not m_cda:
         m_cda = re.search(
-            r"exerc[ií]cio\s*:\s*(\d{4})\s*\n\s*(?:meses|cotas)",
+            r"exerc[ií]cio\s*:\s*((?:19|20)\d{2}(?!\d))\s*\n\s*(?:meses|cotas)",
             text_norm
         )
     if m_cda:
@@ -2169,22 +2290,22 @@ def _extrair_exercicio(text):
         anos = sorted(set(anos))
         return anos[0] if len(anos) == 1 else f"{anos[0]}/{anos[-1]}"
 
-    m_pet = re.search(r"exerc[ií]cio\(?s?\)?\s+de\s+((?:\d{4}\s*/\s*)*\d{4})", text_norm)
+    m_pet = re.search(r"exerc[ií]cio\(?s?\)?\s+de\s+((?:(?:19|20)\d{2}(?!\d)\s*/\s*)*(?:19|20)\d{2}(?!\d))", text_norm)
     if m_pet:
-        return _fmt_anos(re.findall(r"\d{4}", m_pet.group(1)))
+        return _fmt_anos(re.findall(r"(?:19|20)\d{2}(?!\d)", m_pet.group(1)))
     anos_cda = [c["exercicio"] for c in _coletar_cdas(text_norm) if c.get("exercicio")]
     if anos_cda:
         return _fmt_anos(anos_cda)
 
-    m = re.search(r"exerc[ií]cio\s*[:\s]*(\d{4}(?:[/\-]\d{4})?)", text_norm)
+    m = re.search(r"exerc[ií]cio\s*[:\s]*((?:19|20)\d{2}(?!\d)(?:[/\-](?:19|20)\d{2}(?!\d))?)", text_norm)
     if m:
         return m.group(1).strip().replace("-", "/")
 
-    m2 = re.search(r"exerc[ií]cios?\s+(?:de\s+)?(\d{4})\s+e\s+(\d{4})", text_norm)
+    m2 = re.search(r"exerc[ií]cios?\s+(?:de\s+)?((?:19|20)\d{2}(?!\d))\s+e\s+((?:19|20)\d{2}(?!\d))", text_norm)
     if m2:
         return f"{m2.group(1)}/{m2.group(2)}"
 
-    todos = re.findall(r"exerc[ií]cio\s+(\d{4})", text_norm)
+    todos = re.findall(r"exerc[ií]cio\s+((?:19|20)\d{2}(?!\d))", text_norm)
     if todos:
         anos = sorted(set(todos))
         return anos[0] if len(anos) == 1 else f"{anos[0]}/{anos[-1]}"
@@ -2250,9 +2371,135 @@ def extract_entidades_agente2(text):
     }
 
 
+# [v8.3.0] Frases de SUSPENSÃO GENÉRICA: sozinhas não provam parcelamento.
+# Aparecem também em jurisprudência citada (Tema 1.184, item 2: "pedirem a
+# suspensão do processo") e em recuperação judicial ("manutenção da suspensão
+# do processo executório") — falsos positivos dos processos
+# 8014030-85.2020.8.05.0001 e 8110878-03.2021.8.05.0001 (feedback PGMS
+# 10/12/2026). Só contam se houver um termo de parcelamento por perto.
+KEYWORDS_SUSPENSAO_GENERICA = [
+    "defiro o pedido de suspensao",
+    "defiro a suspensao",
+    "determino a suspensao do feito",
+    "determino a suspensao da execucao",
+    "suspendo o feito",
+    "suspendo o curso do feito",
+    "suspendo/mantenho suspenso",
+    "suspensao do feito",
+    "suspensao da execucao",
+    "suspensao do processo",
+    "requerer a suspensao do feito",
+    "requer a suspensao do feito",
+    "requerer a suspensao da execucao",
+    "requer a suspensao da execucao",
+    "art. 313, ii, do cpc",
+    "art. 265, inc. ii, do cpc",
+    "art. 265, inc. ii",
+]
+_PAT_TERMO_PARCELAMENTO = re.compile(r"parcel|\bpad\b|\bppi\b|art\.?\s*151|confissao de divida")
+_JANELA_TERMO_PARCELAMENTO = 400
+
+
+def _tem_marcador_parcelamento(text_norm):
+    """
+    True se o texto tem um marcador de parcelamento. Frases específicas
+    (KEYWORDS_PARCELAMENTO_ATIVO que não são suspensão genérica) bastam; as de
+    suspensão genérica só contam com termo de parcelamento a até
+    _JANELA_TERMO_PARCELAMENTO caracteres.
+    """
+    genericas = {normalizar(k) for k in KEYWORDS_SUSPENSAO_GENERICA}
+    for k in KEYWORDS_PARCELAMENTO_ATIVO:
+        kn = normalizar(k)
+        if kn in genericas or kn not in text_norm:
+            continue
+        return True
+    for kn in genericas:
+        for m in re.finditer(re.escape(kn), text_norm):
+            ini = max(0, m.start() - _JANELA_TERMO_PARCELAMENTO)
+            if _PAT_TERMO_PARCELAMENTO.search(text_norm[ini:m.end() + _JANELA_TERMO_PARCELAMENTO]):
+                return True
+    return False
+
+
+# [v8.3.0] Situação dos parcelamentos pelo EXTRATO do PAD/PPI ("Número do
+# Parcelamento: N  Situação do Parcelamento: Homologado|Rompido") e pela
+# petição padrão da PGMS que informa o descumprimento ("em que pese o PPI ...
+# a que aderiu a executada, que interrompeu o prazo prescricional, retornando
+# sua contagem a partir da última cota paga..."). Nos 10 processos de teste,
+# os 4 parcelamentos reais tinham sido ROMPIDOS e a execução retomada, mas o
+# extrato "Homologado" (mais antigo) era checado antes e vencia sempre.
+_PAT_EXTRATO_PARCELAMENTO = re.compile(
+    r"numero do parcelamento:\s*([\d][\d.\-/]*)\s*situacao do parcelamento:\s*(homologado|rompido)"
+)
+_JANELA_DATA_EXTRATO = 200   # a data vem logo depois da situação, no mesmo extrato
+_PAT_DATA_ROMPIMENTO = re.compile(r"data de rompimento:\s*(\d{2}/\d{2}/\d{4})")
+_PAT_DATA_HOMOLOGADO = re.compile(r"saldo do parcelamento em\s*(\d{2}/\d{2}/\d{4})")
+_PAT_PETICAO_DESCUMPRIMENTO = re.compile(
+    r"em que pese o (?:parcelamento|ppi|pad)\b.{0,250}?a que aderiu",
+    re.DOTALL,
+)
+
+
+def _situacao_parcelamentos(text_norm):
+    """
+    Lê os extratos de parcelamento e devolve
+    {"status": "rompido"|"homologado"|None, "numero", "data", "fonte"}.
+    Por número, ROMPIDO vence HOMOLOGADO (o rompimento é sempre posterior à
+    homologação do mesmo parcelamento). Entre números diferentes, vale o evento
+    de data mais recente. Sem extrato: a petição de descumprimento da PGMS
+    conta como rompido (fonte "peticao"). Nada encontrado: status None.
+    """
+    por_numero = {}
+    for m in _PAT_EXTRATO_PARCELAMENTO.finditer(text_norm):
+        numero, situacao = m.group(1).rstrip(".-/"), m.group(2)
+        # Lê a cauda SEM consumi-la: dois extratos próximos não podem se engolir.
+        resto = text_norm[m.end():m.end() + _JANELA_DATA_EXTRATO]
+        prox = _PAT_EXTRATO_PARCELAMENTO.search(resto)
+        if prox:
+            resto = resto[:prox.start()]
+        pat_data = _PAT_DATA_ROMPIMENTO if situacao == "rompido" else _PAT_DATA_HOMOLOGADO
+        md = pat_data.search(resto)
+        data = _parse_data(md.group(1)) if md else None
+        atual = por_numero.get(numero)
+        if atual is None or (situacao == "rompido" and atual[0] != "rompido") or \
+           (situacao == atual[0] and data and (atual[1] is None or data > atual[1])):
+            por_numero[numero] = (situacao, data)
+    if por_numero:
+        numero, (situacao, data) = max(
+            por_numero.items(),
+            key=lambda kv: (kv[1][1] or datetime.min, kv[1][0] == "rompido"))
+        return {"status": situacao, "numero": numero, "data": data, "fonte": "extrato"}
+    if _PAT_PETICAO_DESCUMPRIMENTO.search(text_norm):
+        return {"status": "rompido", "numero": None, "data": None, "fonte": "peticao"}
+    return {"status": None, "numero": None, "data": None, "fonte": None}
+
+
+def extract_parcelamento_rompido(text):
+    """
+    [v8.3.0] FATO (aditivo, para o procurador): parcelamento que existiu e foi
+    rompido/descumprido. None se não há parcelamento rompido como situação mais
+    recente. Não é lido pelo Agente 2.
+    """
+    sit = _situacao_parcelamentos(normalizar(text))
+    if sit["status"] != "rompido":
+        return None
+    if sit["fonte"] == "extrato":
+        data = sit["data"].strftime("%d/%m/%Y") if sit["data"] else "data não informada"
+        return f"parcelamento nº {sit['numero']} rompido em {data} (extrato)"
+    return "descumprimento de parcelamento informado pelo exequente (petição)"
+
+
 def extract_parcelamento(text):
     text_norm = normalizar(text)
-    if not any(normalizar(k) in text_norm for k in KEYWORDS_PARCELAMENTO_ATIVO):
+    # [v8.3.0] suspensão genérica sem termo de parcelamento não conta.
+    if not _tem_marcador_parcelamento(text_norm):
+        return None
+
+    # [v8.3.0] Parcelamento ROMPIDO como situação mais recente -> None, mesma
+    # semântica que o ramo KEYWORDS_PAD_ROMPIDO abaixo já tinha. Vem ANTES do
+    # teste de "homologado", que sempre vencia porque o extrato antigo
+    # "Situação do Parcelamento: Homologado" continua anexado aos autos.
+    if _situacao_parcelamentos(text_norm)["status"] == "rompido":
         return None
 
     KEYWORDS_ART40_EXCLUSIVOS = [
@@ -2341,11 +2588,14 @@ def _extrair_sinais_processuais(full_text):
     tudo None (o campo não foi solicitado — diferente de 'procurado e vazio').
     """
     if "sinais" not in CAMPOS:
-        return {"extincao": None, "parcelamento": None, "suspensao_art40": None}
+        return {"extincao": None, "parcelamento": None, "suspensao_art40": None,
+                "parcelamento_rompido": None}
     return {
         "extincao"       : extract_extincao(full_text),
         "parcelamento"   : extract_parcelamento(full_text),
         "suspensao_art40": extract_suspensao_art40(full_text),
+        # [v8.3.0] aditivo — fato para o procurador; o Agente 2 não lê.
+        "parcelamento_rompido": extract_parcelamento_rompido(full_text),
     }
 
 
@@ -2609,8 +2859,148 @@ def _localizar_pagina_por_valor(pages_text, valor):
     return None, None
 
 
+# ---------------------------------------------------------------------------
+# [v8.3.0] DOCUMENTO PROBATÓRIO — feedback PGMS 10/12/2026
+# ---------------------------------------------------------------------------
+# A PGMS quer a página do DOCUMENTO que prova o ato (o AR da citação; o recibo/
+# relatório do SISBAJUD da penhora), e não a do despacho ou da petição que o
+# menciona — que era o que a regra do veredito encontrava (6 de 10 processos
+# com página errada). Agora 'paginas' = páginas do documento probatório; as
+# páginas antigas (onde a regra do veredito dispara) continuam no JSON como
+# 'paginas_mencao' (aditivo). Sem documento probatório localizado, 'paginas'
+# cai para as páginas de menção, como antes, e 'documento' = None.
+
+# AR (formulário dos Correios — quase sempre imagem, lida por OCR). Precisa de
+# pelo menos _MIN_MARCADORES_AR marcadores do formulário na página.
+_MARCADORES_AR = [re.compile(p) for p in (
+    r"aviso de recebimento", r"motivos de devolu", r"tentativas de entrega",
+    r"assinatura do recebedor", r"nome legivel do recebedor", r"unidade de entrega",
+    r"endereco para devolucao", r"destinatario",
+    r"\bar\s?\d[\d ]{7,11}\d\s?[a-z]{2}\b",          # código de rastreio AR123456789JX
+)]
+_MIN_MARCADORES_AR = 3
+# Certidão do PJe que só informa a POSTAGEM (não é o AR devolvido).
+_AR_EXCLUIR = ("notificou a postagem",)
+_AR_DIGITAL = "certidao de ar digital"
+_AR_DIGITAL_POSITIVO = ("documento entregue",)
+_AR_DIGITAL_NEGATIVO = ("ar devolvido sem cumprimento", "motivo da devolucao")
+
+# SISBAJUD / BACENJUD: cabeçalho do documento + páginas de continuação.
+_SISBAJUD_CABECALHO = (
+    "recibo de protocolamento de desdobramento de bloqueio",
+    "recibo de protocolamento de bloqueio de valores",
+    "recibo de protocolamento de ordens judiciais",
+    "relatorio de ordens judiciais",
+    "detalhamento da ordem judicial de bloqueio",
+    "protocolo sisbajud",                       # certidão automática do TJBA
+)
+_SISBAJUD_MIN_CHARS_CABECALHO = 200            # página só com o título (marcador do PJe) não conta
+_SISBAJUD_CONTINUACAO = (
+    "saldo bloqueado", "tipo de ordem", "nr. protocolo", "sem saldo positivo",
+    "nao respostas", "respondida", "visualizacao do documento bloqueada",
+)
+_SISBAJUD_POSITIVO = re.compile(r"\(0[13]\) cumprida|transferencia de valor")
+_SISBAJUD_NEGATIVO = re.compile(r"sem saldo positivo|nao possui relacionamento")
+_SISBAJUD_PAGINAS_DECISAO_APOS = 2             # decisão sobre o resultado logo em seguida
+
+_RENAJUD_DOCUMENTO = (
+    "comprovante de inclusao de restricao veicular",
+    "insercao de restricao veicular",
+    "restricoes judiciais sobre veiculos automotores",
+)
+
+_STATUS_PENHORA_SISBAJUD = {
+    "penhora bacenjud/sisbajud": "positivo",
+    "tentativa de penhora bacenjud (negativa)": "negativo",
+    "sisbajud/bacenjud solicitado (resultado desconhecido)": None,
+}
+_STATUS_PENHORA_RENAJUD = {"bloqueio renajud ativo", "tentativa de penhora renajud (negativa)"}
+
+
+def _norm_paginas(pages_text):
+    return [normalizar(t) if t else "" for t in pages_text]
+
+
+def _paginas_ar(pages_norm, status_citacao):
+    """Páginas de AR coerentes com o status da citação (ver bloco acima)."""
+    paginas = []
+    for i, tn in enumerate(pages_norm, start=1):
+        if not tn or any(x in tn for x in _AR_EXCLUIR):
+            continue
+        if _AR_DIGITAL in tn:
+            positivo = any(x in tn for x in _AR_DIGITAL_POSITIVO)
+            negativo = any(x in tn for x in _AR_DIGITAL_NEGATIVO)
+            if status_citacao == "HOUVE CITAÇÃO" and positivo and not negativo:
+                paginas.append(i)
+            elif status_citacao != "HOUVE CITAÇÃO" and negativo:
+                paginas.append(i)
+            continue
+        # Imagem do AR: o resultado (assinatura x motivo marcado) não é legível
+        # com segurança pelo OCR, então entra para qualquer status.
+        if sum(1 for p in _MARCADORES_AR if p.search(tn)) >= _MIN_MARCADORES_AR:
+            paginas.append(i)
+    return paginas
+
+
+def _blocos_sisbajud(pages_norm):
+    """Lista de blocos [páginas] de documentos SISBAJUD/BACENJUD + a decisão logo após."""
+    blocos, i, n = [], 0, len(pages_norm)
+    while i < n:
+        tn = pages_norm[i]
+        if len(tn) >= _SISBAJUD_MIN_CHARS_CABECALHO and any(c in tn for c in _SISBAJUD_CABECALHO):
+            bloco = [i + 1]
+            j = i + 1
+            while j < n:
+                tj = pages_norm[j]
+                if any(c in tj for c in _SISBAJUD_CABECALHO) and len(tj) >= _SISBAJUD_MIN_CHARS_CABECALHO:
+                    break                                   # começa outro documento
+                if tj.lstrip().startswith("respostas") or any(c in tj for c in _SISBAJUD_CONTINUACAO):
+                    bloco.append(j + 1)
+                    j += 1
+                    continue
+                break
+            for k in range(j, min(j + _SISBAJUD_PAGINAS_DECISAO_APOS, n)):
+                tk = pages_norm[k]
+                if any(c in tk for c in _SISBAJUD_CABECALHO) and len(tk) >= _SISBAJUD_MIN_CHARS_CABECALHO:
+                    break
+                if _PAT_SISBAJUD_FRUTIFERO.search(tk) or _PAT_SISBAJUD_INFRUTIFERO.search(tk):
+                    bloco.append(k + 1)
+                    j = k + 1
+                    break
+            blocos.append(bloco)
+            i = j
+            continue
+        i += 1
+    return blocos
+
+
+def _polaridade_bloco(pages_norm, bloco):
+    texto = " ".join(pages_norm[p - 1] for p in bloco)
+    pos = bool(_SISBAJUD_POSITIVO.search(texto) or _PAT_SISBAJUD_FRUTIFERO.search(texto))
+    neg = bool(_SISBAJUD_NEGATIVO.search(texto) or _PAT_SISBAJUD_INFRUTIFERO.search(texto))
+    if pos:
+        return "positivo"           # algum banco bloqueou saldo, mesmo que outro não
+    return "negativo" if neg else None
+
+
+def _paginas_documento_penhora(pages_norm, status_penhora):
+    """(páginas, tipo_documento) do documento probatório da penhora, ou ([], None)."""
+    if status_penhora in _STATUS_PENHORA_SISBAJUD:
+        blocos = _blocos_sisbajud(pages_norm)
+        if not blocos:
+            return [], None
+        alvo = _STATUS_PENHORA_SISBAJUD[status_penhora]
+        escolhidos = [b for b in blocos if alvo and _polaridade_bloco(pages_norm, b) == alvo] or blocos
+        return sorted({p for b in escolhidos for p in b}), "SISBAJUD"
+    if status_penhora in _STATUS_PENHORA_RENAJUD:
+        pgs = [i for i, tn in enumerate(pages_norm, start=1)
+               if any(m in tn for m in _RENAJUD_DOCUMENTO)]
+        return pgs, ("RENAJUD" if pgs else None)
+    return [], None
+
+
 def construir_evidencias(pages_text, status_citacao, status_penhora, entidades, ocr_metadata,
-                          status_alvara=None):
+                          status_alvara=None, status_pedido_penhora=None):
     """Monta o bloco 'evidencias' (aditivo). Sem evidência → encontrado_em_pagina=None.
 
     `status_alvara` ({"pedido":..., "levantamento":...}) é opcional — só vem
@@ -2643,10 +3033,57 @@ def construir_evidencias(pages_text, status_citacao, status_penhora, entidades, 
     needles_cit = [normalizar(k) for k in (KEYWORDS_CITACION_OK
                    if status_citacao == "HOUVE CITAÇÃO" else KEYWORDS_CITACION_NAO_OK)]
 
+    # [v8.3.0] Documento probatório primeiro; páginas da regra viram 'paginas_mencao'.
+    pages_norm = _norm_paginas(pages_text)
+
+    def _bloco_probatorio(extrator, status, sem_evid, needles, doc_paginas, doc_tipo):
+        mencao = _localizar_paginas_por_extrator(pages_text, extrator, status, sem_evid)
+        if doc_paginas:
+            primeira = pages_text[doc_paginas[0] - 1] if doc_paginas[0] <= len(pages_text) else None
+            trecho = _trecho_na_pagina(primeira, needles) or \
+                (" ".join(normalizar(primeira).split())[:160] if primeira else None)
+            bloco = _meta(doc_paginas, trecho)
+        else:
+            bloco = _bloco_extrator(extrator, status, sem_evid, needles)
+        bloco["documento"] = doc_tipo if doc_paginas else None
+        bloco["paginas_mencao"] = sorted(set(mencao))
+        return bloco
+
+    if status_citacao and status_citacao not in _SEM_EVIDENCIA_CITACAO:
+        pgs_ar = _paginas_ar(pages_norm, status_citacao)
+    else:
+        pgs_ar = []
+    pgs_pen, tipo_pen = (_paginas_documento_penhora(pages_norm, status_penhora)
+                         if status_penhora else ([], None))
+    needles_ar = needles_cit + [normalizar(x) for x in ("aviso de recebimento", "destinatario",
+                                                          "certidao de ar digital")]
+    needles_pen = _NEEDLES_PENHORA_TRECHO + ["respostas", "protocolo sisbajud", "restou"]
     evid = {
-        "citacao": _bloco_extrator(extract_citacion, status_citacao, _SEM_EVIDENCIA_CITACAO, needles_cit),
-        "penhora": _bloco_extrator(extract_penhora,  status_penhora,  _SEM_EVIDENCIA_PENHORA, _NEEDLES_PENHORA_TRECHO),
+        "citacao": _bloco_probatorio(extract_citacion, status_citacao, _SEM_EVIDENCIA_CITACAO,
+                                     needles_ar, pgs_ar, "AR" if pgs_ar else None),
+        "penhora": _bloco_probatorio(extract_penhora, status_penhora, _SEM_EVIDENCIA_PENHORA,
+                                     needles_pen, pgs_pen, tipo_pen),
     }
+
+    # [v8.3.0] Pedido de penhora (aditivo): páginas com o pedido escrito; se o
+    # pedido é só implícito, as páginas do documento da penhora.
+    if status_pedido_penhora is not None:
+        if status_pedido_penhora == PEDIDO_PENHORA_LOCALIZADO:
+            pgs_ped = [i for i, t in enumerate(pages_text, start=1)
+                       if t and extract_pedido_penhora_explicito(t)]
+            texto = pages_text[pgs_ped[0] - 1] if pgs_ped else None
+            trecho = None
+            if texto:
+                tn = re.sub(r"\s+", " ", normalizar(texto))
+                m = _PAT_PEDIDO_PENHORA.search(tn)
+                trecho = tn[max(0, m.start() - 25):m.end() + 60].strip() if m else None
+            evid["pedido_penhora"] = _meta(pgs_ped, trecho)
+        elif status_pedido_penhora == PEDIDO_PENHORA_IMPLICITO:
+            evid["pedido_penhora"] = {k: (list(v) if isinstance(v, list) else v)
+                                      for k, v in evid["penhora"].items()
+                                      if k not in ("documento", "paginas_mencao")}
+        else:
+            evid["pedido_penhora"] = _meta([], None)
     if status_alvara is not None:
         evid["alvara"] = {
             "pedido": _bloco_extrator(extract_pedido_alvara, status_alvara.get("pedido"),
@@ -2747,7 +3184,7 @@ _CAMPOS_POR_ETAPA = {
     "movimentacao": ["ultima_movimentacao"],  # dias_desde é recomputado à parte
     "citacao"     : ["status_citacao", "data_ordem_citacao",
                      "data_tentativa_citacao", "data_citacao_efetiva"],
-    "penhora"     : ["resultado_penhora"],
+    "penhora"     : ["resultado_penhora", "status_pedido_penhora"],
     "sinais"      : ["sinais_processuais"],
     "alvara"      : ["status_alvara"],
     "entidades"   : ["entidades", "numero_processo"],
@@ -2846,6 +3283,7 @@ def _merge_estado(pr, estado, chave, tipo_chave, hash_novo, campos_run, origem_l
     new_ev = pr.get("evidencias") or {}
     merged_ev = dict(old_ev)
     for sub, et in (("citacao", "citacao"), ("penhora", "penhora"),
+                    ("pedido_penhora", "penhora"),
                     ("entidades", "entidades"), ("alvara", "alvara")):
         if et in campos_run:
             merged_ev[sub] = new_ev.get(sub)
@@ -3098,8 +3536,11 @@ def generate_prompts(input_dir):
             # [Fase 1] Evidência: em qual página apareceu citação/penhora/entidades/alvará.
             # Só localiza os campos que foram pedidos (os None são ignorados).
             # Aditivo — viaja dentro de ocr_metadata, sem alterar a tupla.
+            # [v8.3.0] pedido de penhora (aditivo) — só quando a etapa 'penhora' foi pedida.
+            status_pedido = extract_pedido_penhora(full_text, penhora) if "penhora" in CAMPOS else None
             ocr_metadata["evidencias"] = construir_evidencias(
-                pages_text, citacion, penhora, entidades, ocr_metadata, status_alvara
+                pages_text, citacion, penhora, entidades, ocr_metadata, status_alvara,
+                status_pedido_penhora=status_pedido,
             )
 
             _ent = entidades or {}
@@ -3108,6 +3549,7 @@ def generate_prompts(input_dir):
             print(f"  Última data    : {fecha_reciente.strftime('%Y-%m-%d') if fecha_reciente else 'NÃO ENCONTRADA'}")
             print(f"  Citação        : {citacion}")
             print(f"  Penhora        : {penhora}")
+            print(f"  Pedido penhora : {status_pedido}")
             print(f"  CPF/CNPJ       : {_ent.get('cpf_cnpj') or '—'}")
             print(f"  Executado      : {_ent.get('nome_executado') or '—'}")
             print(f"  Valor orig.    : {_ent.get('valor_original') or '—'}")
@@ -3186,11 +3628,16 @@ def process_prompts_to_excel(prompts, output_excel):
             "Data tentativa citação"        : fecha_intento.strftime("%Y-%m-%d") if fecha_intento  else "Não especificado",
             "Data citação efetiva"          : fecha_efectiva.strftime("%Y-%m-%d") if fecha_efectiva else "Não especificado",
             "Resultado da penhora"          : penhora or "Não especificado",
+            # [v8.3.0] pedido de penhora (aditivo)
+            "Pedido de penhora"             : (extract_pedido_penhora(full_text, penhora)
+                                               if "penhora" in CAMPOS and full_text else "Não especificado"),
             "Página citação"                : _pag_evid(ocr_metadata, "citacao"),
             "Página penhora"                : _pag_evid(ocr_metadata, "penhora"),
+            "Página pedido penhora"         : _pag_evid(ocr_metadata, "pedido_penhora"),
             "Extinção detectada"            : sinais["extincao"] or "",
             "Parcelamento detectado"        : sinais["parcelamento"] or "",
             "Suspensão art.40 LEF"          : sinais["suspensao_art40"] or "",
+            "Parcelamento rompido"          : sinais["parcelamento_rompido"] or "",
             "Pedido de alvará"              : alvara["pedido"] or "",
             "Levantamento alvará (extrato)" : alvara["levantamento"] or "",
             # ── OCR ────────────────────────────────────────────────────────
@@ -3262,8 +3709,10 @@ def process_prompts_to_excel(prompts, output_excel):
             "Status da citação": 30, "Data ordem citação": 14,
             "Data tentativa citação": 14, "Data citação efetiva": 14,
             "Resultado da penhora": 30, "Página citação": 12, "Página penhora": 12,
+            "Pedido de penhora": 30, "Página pedido penhora": 12,
             "Extinção detectada": 22,
             "Parcelamento detectado": 28, "Suspensão art.40 LEF": 22,
+            "Parcelamento rompido": 30,
             "Pedido de alvará": 20, "Levantamento alvará (extrato)": 26,
             "Páginas via OCR": 14, "Confiança OCR (%)": 12,
             "CPF/CNPJ": 20, "Nome executado": 30, "Nome exequente": 30,
@@ -3332,7 +3781,7 @@ def exportar_json_agente2(prompts, output_json, total_ignorados=None):
     import json
     from datetime import datetime as _dt
 
-    VERSION_AGENTE1 = "8.2.5"
+    VERSION_AGENTE1 = "8.3.0"
 
     def _nulo(val):
         if val is None:
@@ -3386,10 +3835,14 @@ def exportar_json_agente2(prompts, output_json, total_ignorados=None):
             "data_tentativa_citacao"        : fecha_intento.strftime("%Y-%m-%d") if fecha_intento  else None,
             "data_citacao_efetiva"          : fecha_efectiva.strftime("%Y-%m-%d") if fecha_efectiva else None,
             "resultado_penhora"             : _nulo(penhora),
+            # [v8.3.0] aditivo — a PGMS avalia pedido e penhora separadamente.
+            "status_pedido_penhora"         : (_nulo(extract_pedido_penhora(full_text, penhora))
+                                               if "penhora" in CAMPOS and full_text else None),
             "sinais_processuais": {
                 "extincao"                  : _nulo(sinais["extincao"]),
                 "parcelamento"              : _nulo(sinais["parcelamento"]),
                 "suspensao_art40_lef"       : _nulo(sinais["suspensao_art40"]),
+                "parcelamento_rompido"      : _nulo(sinais["parcelamento_rompido"]),
             },
             "status_alvara": {
                 "pedido"                    : _nulo(alvara["pedido"]),
