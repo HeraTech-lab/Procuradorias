@@ -12,3 +12,4 @@ dados/
 cache_ocr/
 estado_atual_processos.json
 estado_atual_processos.json.lock
+.venv/
