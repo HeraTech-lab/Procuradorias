@@ -1455,7 +1455,9 @@ app = FastAPI(
 
 
 def _nome_pdf_seguro(nome: str) -> str:
-    limpo = Path(nome or "").name
+    # "\" também é separador: o nome pode vir de um cliente Windows
+    # ("C:\Users\...\processo.pdf"), e no Linux/macOS Path() não o trata como tal.
+    limpo = Path((nome or "").replace("\\", "/")).name
     if not limpo.lower().endswith(".pdf"):
         raise HTTPException(400, f"Somente arquivos .pdf são aceitos: {limpo!r}")
     if limpo in (".", "..") or not limpo.strip():
