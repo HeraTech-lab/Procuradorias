@@ -278,12 +278,21 @@
 #  27. [FIX] exercicio: o cabeçalho "Tributo/Exercício" seguido do número do
 #      processo virava exercício "8110"/"0784" (4 de 11 PDFs). Ano agora exige
 #      19xx/20xx sem dígito colado. Afeta o alerta de prescrição do Agente 2.
+#  28. [FIX] Merge (Fase 4): com o MESMO PDF, um valor diferente do guardado
+#      sempre virava "conflito" e o valor ANTIGO era mantido — num servidor com
+#      estado da v8.2.5, as correções desta versão eram descartadas. A
+#      proveniência agora grava 'versao_agente1'; se o valor guardado veio de
+#      outra versão, o novo vence (motivo "versao_agente1_alterada"). O
+#      conflito continua para mesmo PDF + mesma versão + valor diferente.
 # ===========================================================================
 
 import json
 import os
 import re
 import tempfile
+
+# [v8.3.0] Versão do extrator — fonte única (JSON de saída e proveniência do merge).
+VERSAO_AGENTE1 = "8.3.0"
 import unicodedata
 from datetime import datetime
 import logging
@@ -3256,7 +3265,8 @@ def _merge_estado(pr, estado, chave, tipo_chave, hash_novo, campos_run, origem_l
 
             def _set(valor, extra=None):
                 dados[campo] = valor
-                p = {"extraido_em": agora, "origem_lote": origem_lote, "origem_hash": hash_novo}
+                p = {"extraido_em": agora, "origem_lote": origem_lote, "origem_hash": hash_novo,
+                     "versao_agente1": VERSAO_AGENTE1}
                 if extra:
                     p.update(extra)
                 prov[campo] = p
@@ -3266,6 +3276,16 @@ def _merge_estado(pr, estado, chave, tipo_chave, hash_novo, campos_run, origem_l
                 _set(novo)
             elif hash_antigo and hash_novo and hash_antigo != hash_novo:
                 _set(novo, {"substituiu": antigo, "motivo": "pdf_alterado"})  # documento evoluiu
+            elif prov.get(campo, {}).get("versao_agente1") != VERSAO_AGENTE1:
+                # [FIX v8.3.0] Mesmo PDF, mas o valor guardado veio de OUTRA versão
+                # do extrator (ou de uma versão anterior à v8.3.0, que não gravava
+                # a versão). A diferença é uma correção intencional do código, não
+                # instabilidade: o valor novo vence, e o antigo fica registrado em
+                # 'substituiu'. Sem isto, num servidor com estado da v8.2.5, as
+                # correções da v8.3.0 (parcelamento, SISBAJUD, valores, exercício)
+                # eram descartadas e viravam "conflito" (16 nos 11 PDFs de teste).
+                _set(novo, {"substituiu": antigo, "motivo": "versao_agente1_alterada",
+                            "versao_anterior": prov.get(campo, {}).get("versao_agente1")})
             else:
                 # mesmo PDF (ou hash desconhecido) -> conserva o velho e marca conflito
                 pr[campo] = antigo
@@ -3781,7 +3801,7 @@ def exportar_json_agente2(prompts, output_json, total_ignorados=None):
     import json
     from datetime import datetime as _dt
 
-    VERSION_AGENTE1 = "8.3.0"
+    VERSION_AGENTE1 = VERSAO_AGENTE1
 
     def _nulo(val):
         if val is None:
