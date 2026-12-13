@@ -230,6 +230,38 @@ def test_exercicio_de_tabela_cda_continua_funcionando():
     assert a._extrair_exercicio("Espécie Tributo IPTU Exercício 2016 Meses 12") == "2016"
 
 
+# ── 28. Merge: versão nova do extrator substitui o valor antigo ──────────────
+def _estado_com(valor, versao=None):
+    prov = {"extraido_em": "2026-11-01T00:00:00", "origem_lote": "x.pdf", "origem_hash": "H1"}
+    if versao:
+        prov["versao_agente1"] = versao
+    return {PROC: {"chave": PROC, "tipo_chave": "numero_processo", "arquivo": "x.pdf",
+                   "numero_processo": PROC, "dados": {"resultado_penhora": valor},
+                   "prov": {"resultado_penhora": prov}, "conflitos": []}}
+
+
+def _rodar_merge(estado):
+    pr = {"arquivo": "x.pdf", "numero_processo": PROC,
+          "resultado_penhora": "tentativa de penhora bacenjud (negativa)"}
+    return a._merge_estado(pr, estado, PROC, "numero_processo", "H1", {"penhora"}, "x.pdf")
+
+
+def test_merge_versao_anterior_mesmo_pdf_valor_novo_vence():
+    estado = _estado_com("sisbajud/bacenjud solicitado (resultado desconhecido)")   # v8.2.5: sem versão
+    pr = _rodar_merge(estado)
+    assert pr["resultado_penhora"] == "tentativa de penhora bacenjud (negativa)"
+    assert not pr.get("conflitos")
+    prov = estado[PROC]["prov"]["resultado_penhora"]
+    assert prov["motivo"] == "versao_agente1_alterada" and prov["versao_agente1"] == a.VERSAO_AGENTE1
+
+
+def test_merge_mesma_versao_mesmo_pdf_continua_conflito():
+    estado = _estado_com("sisbajud/bacenjud solicitado (resultado desconhecido)", a.VERSAO_AGENTE1)
+    pr = _rodar_merge(estado)
+    assert pr["resultado_penhora"] == "sisbajud/bacenjud solicitado (resultado desconhecido)"
+    assert pr["conflitos"][0]["motivo"] == "mesmo_pdf"
+
+
 if __name__ == "__main__":
     testes = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     falhas = 0
